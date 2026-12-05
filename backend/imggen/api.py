@@ -1,8 +1,12 @@
 import json
+import os
 from contextlib import asynccontextmanager
+from hmac import compare_digest
+from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, FastAPI, HTTPException, Query, Response
+from dotenv import dotenv_values
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import UUID4
@@ -19,12 +23,21 @@ def problem(status: int, code: str, message: str, headers: dict | None = None) -
     return HTTPException(status, {"error": code, "message": message}, headers)
 
 
-def create_app(database: Database | None = None, cache: Redis | None = None) -> FastAPI:
+def create_app(
+    database: Database | None = None, cache: Redis | None = None, *, require_gateway_secret: bool = False
+) -> FastAPI:
     db = database if database is not None else Database()
     queue = cache if cache is not None else redis_client()
+    secret = os.environ.get("IMGGEN_GATEWAY_SECRET")
+    if require_gateway_secret and not secret:
+        env_file = Path(__file__).resolve().parents[2] / ".env"
+        secret = dotenv_values(env_file).get("IMGGEN_GATEWAY_SECRET")
+    shared_secret = (secret or "").encode()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if require_gateway_secret and not shared_secret:
+            raise RuntimeError("Set IMGGEN_GATEWAY_SECRET before starting FastAPI")
         db.initialize()
         try:
             yield
@@ -34,6 +47,14 @@ def create_app(database: Database | None = None, cache: Redis | None = None) -> 
 
     app = FastAPI(title="ImgGen", lifespan=lifespan)
     router = APIRouter()
+
+    if shared_secret:
+        @app.middleware("http")
+        async def check_gateway(request: Request, call_next):
+            received = request.headers.get("x-imggen-gateway-secret", "").encode()
+            if not compare_digest(received, shared_secret):
+                return JSONResponse({"error": "unauthorized", "message": "Gateway credentials required"}, status_code=401)
+            return await call_next(request)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(_request, exc: StarletteHTTPException):
@@ -83,6 +104,7 @@ def create_app(database: Database | None = None, cache: Redis | None = None) -> 
             raise problem(503, "unavailable", "Queue unavailable. Try again shortly.") from exc
         if position is None:
             raise problem(429, "active_limit", "Wait for a job to finish", {"Retry-After": "1"})
+        progress(queue, job_id, "queued", position=position)
         return {"id": job_id, "position": position}
 
     @router.get("/jobs")
@@ -122,4 +144,4 @@ def create_app(database: Database | None = None, cache: Redis | None = None) -> 
     return app
 
 
-app = create_app()
+app = create_app(require_gateway_secret=True)

@@ -1,7 +1,7 @@
 import json
 import os
 from unittest.mock import Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -34,6 +34,14 @@ def test_validation_and_queue_failure(tmp_path):
         cache.xadd.side_effect = RedisError("unavailable")
         assert client.post("/api/jobs", json={"prompt": "fox"}).status_code == 503
         assert client.get("/jobs").json() == {"items": [], "next": None}
+
+
+def test_gateway_secret_when_configured(tmp_path, monkeypatch):
+    monkeypatch.setenv("IMGGEN_GATEWAY_SECRET", "test-secret")
+    with TestClient(api.create_app(Database(tmp_path), Mock(spec=Redis))) as client:
+        assert client.get("/api/models").status_code == 401
+        assert client.get("/api/models", headers={"x-imggen-gateway-secret": "wrong"}).status_code == 401
+        assert client.get("/api/models", headers={"x-imggen-gateway-secret": "test-secret"}).status_code == 200
 
 
 @pytest.fixture
@@ -86,6 +94,10 @@ def test_queue_lifecycle_and_history(tmp_path, real_queue):
 
         assert [event["type"] for event in events] == ["started", *(["step"] * 8), "done"]
         assert events[-2]["step"] == events[-2]["total"] == 8
+        snapshot_key = f"job:{first['id']}"
+        assert json.loads(cache.hget(snapshot_key, "event")) == events[-1]
+        worker.progress(cache, UUID(first["id"]), "step", step=1, total=8)
+        assert cache.hget(snapshot_key, "status") == "done"
         assert cache.xpending(stream, worker.GROUP)["pending"] == 0
         assert seen == [0, 1]
         assert client.get(f"/jobs/{second['id']}").json()["status"] == "cancelled"

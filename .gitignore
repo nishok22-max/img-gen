@@ -2,5 +2,7 @@
 /.phase1-tools/
 /backend/.venv/
 __pycache__/
+/gateway/target/
+/.env
 .pytest_cache/
 /.claude/
