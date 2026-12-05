@@ -1,0 +1,26 @@
+[project]
+name = "imggen"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch==2.6.0",
+    "diffusers==0.35.2",
+    "transformers>=4.51,<5",
+    "accelerate>=1,<2",
+    "pillow>=11,<13",
+    "fastapi>=0.115,<1",
+    "pydantic>=2,<3",
+    "redis>=5,<8",
+    "uvicorn>=0.34,<1",
+]
+
+[dependency-groups]
+dev = ["httpx>=0.28,<1", "pytest>=8,<10"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu124" }
+
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true

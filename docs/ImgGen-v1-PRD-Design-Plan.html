@@ -1,0 +1,724 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ImgGen v1 — PRD, System Design &amp; Implementation Plan</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm 18mm 15mm;
+    @bottom-center { content: "ImgGen v1  ·  page " counter(page) " of " counter(pages); font: 8.5pt system-ui, sans-serif; color: #888; } }
+  :root { --ink:#1b1f24; --mute:#5b6470; --line:#dde2e8; --soft:#f4f6f9; --accent:#2f5bd3; --ok:#1d7a46; --warn:#a15c00; --bad:#b42318; }
+  * { box-sizing: border-box; }
+  body { font: 10.2pt/1.5 "Segoe UI", system-ui, sans-serif; color: var(--ink); margin: 0; }
+  h1 { font-size: 26pt; margin: 0 0 4px; letter-spacing: -0.5px; }
+  h2 { font-size: 16pt; margin: 0 0 10px; padding-bottom: 6px; border-bottom: 2px solid var(--ink); }
+  h3 { font-size: 11.5pt; margin: 18px 0 6px; color: var(--accent); }
+  h4 { font-size: 10.2pt; margin: 12px 0 4px; }
+  p { margin: 0 0 8px; }
+  ul, ol { margin: 0 0 8px; padding-left: 20px; }
+  li { margin: 2px 0; }
+  code, pre { font-family: "Cascadia Mono", Consolas, monospace; font-size: 8.8pt; }
+  code { background: var(--soft); padding: 0 3px; border-radius: 3px; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 0 0 10px; white-space: pre-wrap; break-inside: avoid; }
+  table { width: 100%; border-collapse: collapse; margin: 4px 0 12px; font-size: 9.2pt; }
+  th, td { border: 1px solid var(--line); padding: 5px 7px; text-align: left; vertical-align: top; }
+  th { background: var(--soft); font-weight: 600; }
+  tr { break-inside: avoid; }
+  .section { break-before: page; }
+  .muted { color: var(--mute); }
+  .small { font-size: 8.8pt; }
+  .box { border: 1px solid var(--line); border-left: 4px solid var(--accent); background: #fafbfd; padding: 8px 12px; border-radius: 4px; margin: 8px 0 12px; break-inside: avoid; }
+  .box.ok { border-left-color: var(--ok); } .box.warn { border-left-color: var(--warn); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+  .tag { display: inline-block; font-size: 8pt; padding: 0 6px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line); }
+  .cover { height: 250mm; display: flex; flex-direction: column; justify-content: space-between; }
+  .cover .kicker { color: var(--accent); font-weight: 600; letter-spacing: 1px; text-transform: uppercase; font-size: 9pt; }
+  .toc li { margin: 4px 0; }
+  figure { margin: 6px 0 12px; break-inside: avoid; }
+  figcaption { font-size: 8.6pt; color: var(--mute); text-align: center; margin-top: 4px; }
+  svg text { font-family: "Segoe UI", system-ui, sans-serif; }
+  .phase { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px 4px; margin: 0 0 12px; break-inside: avoid; }
+  .phase h4 { margin-top: 0; }
+  .done { color: var(--ok); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<!-- ============ COVER ============ -->
+<div class="cover">
+  <div>
+    <div class="kicker">Visual Generative AI Platform · Release 1</div>
+    <h1>ImgGen v1 — Text-to-Image</h1>
+    <p style="font-size:12.5pt" class="muted">Product requirements, system design and implementation plan in one document.</p>
+    <table style="width:auto;margin-top:18px">
+      <tr><th>Frontend</th><td>Astro (static pages + plain TypeScript)</td></tr>
+      <tr><th>Edge / gateway</th><td>Rust — axum + tokio</td></tr>
+      <tr><th>Business API</th><td>Python — FastAPI</td></tr>
+      <tr><th>GPU worker</th><td>Python — diffusers + PyTorch (CUDA)</td></tr>
+      <tr><th>Queue &amp; live events</th><td>Redis 7 (Streams + Pub/Sub)</td></tr>
+      <tr><th>Storage</th><td>SQLite (job history) + local disk (WebP images)</td></tr>
+      <tr><th>Target hardware</th><td>NVIDIA RTX 3050 Laptop, 4 GB VRAM, Windows 11</td></tr>
+      <tr><th>Engineering rule</th><td><b>Ponytail</b> — smallest complete solution, every shortcut written down</td></tr>
+    </table>
+  </div>
+  <div>
+    <h3 style="margin-top:0">Contents</h3>
+    <ol class="toc">
+      <li>One-page summary</li>
+      <li>Product Requirements (PRD)</li>
+      <li>System design</li>
+      <li>The lag-free generation workflow</li>
+      <li>Contracts: data model, messages, API</li>
+      <li>Failure handling, security, scaling</li>
+      <li>Ponytail decisions &amp; shortcut ledger</li>
+      <li>Implementation plan (6 phases)</li>
+      <li>Setup, testing &amp; risks</li>
+      <li>Glossary</li>
+    </ol>
+    <p class="small muted">Version 1.0 · 5 December 2026 · Status: approved for build</p>
+  </div>
+</div>
+
+<!-- ============ 1. SUMMARY ============ -->
+<div class="section">
+<h2>1. One-page summary</h2>
+
+<h3>What we are building</h3>
+<p>A web app where a person types a text prompt, presses <b>Generate</b>, watches the image form live
+(progress bar + blurry preview that sharpens), and gets a finished image in a few seconds. Every result is
+kept in a history gallery so settings can be reused. This is the first slice of a larger platform that will
+later add image editing, image-to-video and text-to-video.</p>
+
+<h3>How it works in one sentence</h3>
+<p>The browser talks only to a <b>Rust gateway</b>; the gateway forwards job requests to a <b>FastAPI</b>
+service that saves the job and drops it on a <b>Redis queue</b>; a single <b>GPU worker</b> that keeps the model
+loaded takes jobs one at a time, streams progress back through Redis, and the gateway pushes that progress to
+the browser instantly over <b>Server-Sent Events</b>.</p>
+
+<figure>
+<svg viewBox="0 0 700 90" width="100%">
+  <defs><marker id="a0" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#5b6470"/></marker></defs>
+  <g font-size="12" text-anchor="middle">
+    <rect x="5" y="20" width="110" height="46" rx="8" fill="#eef3ff" stroke="#2f5bd3"/><text x="60" y="40">Browser</text><text x="60" y="56" font-size="10" fill="#5b6470">Astro UI</text>
+    <rect x="150" y="20" width="120" height="46" rx="8" fill="#fff4e8" stroke="#a15c00"/><text x="210" y="40">Rust gateway</text><text x="210" y="56" font-size="10" fill="#5b6470">:8080</text>
+    <rect x="305" y="20" width="110" height="46" rx="8" fill="#eefaf2" stroke="#1d7a46"/><text x="360" y="40">FastAPI</text><text x="360" y="56" font-size="10" fill="#5b6470">:8000</text>
+    <rect x="450" y="20" width="100" height="46" rx="8" fill="#fdeeee" stroke="#b42318"/><text x="500" y="40">Redis</text><text x="500" y="56" font-size="10" fill="#5b6470">:6379</text>
+    <rect x="585" y="20" width="110" height="46" rx="8" fill="#f3eefe" stroke="#6b3fd3"/><text x="640" y="40">GPU worker</text><text x="640" y="56" font-size="10" fill="#5b6470">RTX 3050</text>
+  </g>
+  <g stroke="#5b6470" stroke-width="1.5" marker-end="url(#a0)">
+    <line x1="115" y1="43" x2="148" y2="43"/><line x1="270" y1="43" x2="303" y2="43"/><line x1="415" y1="43" x2="448" y2="43"/><line x1="550" y1="43" x2="583" y2="43"/>
+  </g>
+</svg>
+<figcaption>The request path. Progress flows back the other way: worker → Redis → gateway → browser.</figcaption>
+</figure>
+
+<h3>Six build phases (≈ 9 working days)</h3>
+<table>
+  <tr><th>#</th><th>Phase</th><th>You can see it working when…</th><th>Days</th></tr>
+  <tr><td>1</td><td>GPU worker as a command-line tool</td><td>a prompt on the command line writes a WebP image in ≈1–3 s</td><td>0.5</td></tr>
+  <tr><td>2</td><td>Queue + FastAPI jobs &amp; history</td><td><code>POST /jobs</code> → image appears → <code>GET /jobs/{id}</code> says <i>done</i></td><td>1.5</td></tr>
+  <tr><td>3</td><td>Rust gateway</td><td><code>curl -N</code> on the events URL prints live step events</td><td>2</td></tr>
+  <tr><td>4</td><td>Astro UI</td><td>generate in the browser with a live preview, see it in history</td><td>2</td></tr>
+  <tr><td>5</td><td>Reliability</td><td>killing the worker mid-job loses nothing; out-of-memory never crashes it</td><td>1</td></tr>
+  <tr><td>6</td><td>Login &amp; quotas</td><td>two accounts see only their own images; limits return 429</td><td>2</td></tr>
+</table>
+
+<div class="box ok"><b>Deliberately not in v1</b> (each has a written upgrade trigger in section 7):
+Postgres, object storage (S3), Prometheus/Grafana, Kubernetes, multiple models at once, presets/workflows,
+image editing and video. The architecture already has the slots for all of them — none needs a rewrite.</div>
+</div>
+
+<!-- ============ 2. PRD ============ -->
+<div class="section">
+<h2>2. Product Requirements (PRD)</h2>
+
+<h3>2.1 Problem</h3>
+<p>Most text-to-image demos are a single script: one user, a frozen page while the GPU works, no history,
+and they fall over when two people click at once or the GPU runs out of memory. The long-term goal is a
+production-grade visual generation platform (images, edits, video). v1 proves the core loop —
+<b>prompt → queue → GPU → live result → history</b> — with an architecture that can grow into that platform.</p>
+
+<h3>2.2 Users</h3>
+<table>
+  <tr><th>User</th><th>Need</th></tr>
+  <tr><td><b>Creator</b> (primary, v1)</td><td>Type an idea, see it fast, tweak, keep the good ones.</td></tr>
+  <tr><td><b>Builder / owner</b> (you)</td><td>A clean, measurable system to extend with new models and media types.</td></tr>
+  <tr><td><b>Future API consumer</b></td><td>Submit jobs programmatically and receive events (same API the UI uses).</td></tr>
+</table>
+
+<h3>2.3 Goals and non-goals</h3>
+<div class="grid2">
+<div><h4>Goals (v1)</h4><ul>
+  <li>Text-to-image from a local GPU with live progress.</li>
+  <li>The UI never freezes; feedback within a blink of clicking.</li>
+  <li>No job is ever lost, even if a process crashes.</li>
+  <li>History that survives restarts.</li>
+  <li>One API contract shared by UI and future clients.</li>
+</ul></div>
+<div><h4>Non-goals (v1)</h4><ul>
+  <li>Image-to-image, inpainting, video (roadmap).</li>
+  <li>Multi-GPU / multi-machine deployment.</li>
+  <li>Payments, teams, sharing links.</li>
+  <li>Model training or fine-tuning.</li>
+  <li>Mobile apps (the web UI is responsive).</li>
+</ul></div>
+</div>
+
+<h3>2.4 Features and acceptance criteria</h3>
+<table>
+  <tr><th style="width:24%">User story</th><th>Acceptance criteria (all must be true)</th></tr>
+  <tr><td><b>F1 Generate</b> — As a creator I type a prompt and get an image.</td>
+      <td>Prompt 1–1000 characters. Pressing Generate (or Ctrl+Enter) creates a job and a result card appears
+      immediately. Empty or over-long prompts are rejected with a clear message, no request wasted.</td></tr>
+  <tr><td><b>F2 Settings</b> — I can control the output.</td>
+      <td>Size: 512×512, 512×768, 768×512. Steps: 1–8 (SD-Turbo) or 10–40 (SD 1.5 model). Guidance (CFG) 0–12.
+      Seed: random or fixed ("lock seed"). Negative prompt (≤ 500 chars). Batch 1–4 images. Model picker.
+      Out-of-range values are refused by the server, not only by the form.</td></tr>
+  <tr><td><b>F3 Live progress</b> — I see it working.</td>
+      <td>Within 300 ms of submit: card shows <i>Queued · position N</i>. While running: progress bar with step
+      x/y and a low-res preview that refreshes. On finish: sharp image replaces preview without a flash.</td></tr>
+  <tr><td><b>F4 Queue</b> — I can submit more while one runs.</td>
+      <td>Up to 2 active jobs per user; a third is refused with "wait for a job to finish". Jobs run in order.</td></tr>
+  <tr><td><b>F5 Cancel</b> — I can stop a job.</td>
+      <td>Cancel on a queued job removes it before it starts; on a running job it stops within one step.
+      Card shows <i>Cancelled</i>.</td></tr>
+  <tr><td><b>F6 Result actions</b></td>
+      <td>Download WebP; "Reuse settings" fills the form; "Copy seed"; delete (removes files too).</td></tr>
+  <tr><td><b>F7 History</b> — I can find past work.</td>
+      <td>Gallery of thumbnails, newest first, 24 per page, loads more on scroll; survives restarts;
+      clicking opens full image + all settings.</td></tr>
+  <tr><td><b>F8 Safety</b></td>
+      <td>Each image passes the safety checker; a flagged image is never saved or shown — card says
+      <i>Blocked by content filter</i>. A small prompt blocklist rejects obvious abuse before using the GPU.</td></tr>
+  <tr><td><b>F9 Accounts</b> (phase 6)</td>
+      <td>Sign up / log in with email + password. Users only see and download their own jobs.
+      Daily quota (default 200 images) and rate limit (10 submits/minute) return HTTP 429 with a retry time.</td></tr>
+</table>
+
+<h3>2.5 Non-functional requirements (measurable)</h3>
+<table>
+  <tr><th>Area</th><th>Target</th><th>How it is checked</th></tr>
+  <tr><td>Responsiveness</td><td>Submit → "Queued" card ≤ 300 ms; UI main thread never blocked &gt; 50 ms</td><td>Browser devtools performance trace</td></tr>
+  <tr><td>Generation speed</td><td>512×512, SD-Turbo, 4 steps ≈ 1–3 s on the RTX 3050 (measured in phase 1, then becomes the baseline)</td><td>Worker log <code>gen_ms</code></td></tr>
+  <tr><td>Live feel</td><td>Progress event reaches the browser ≤ 100 ms after the GPU step</td><td>Event timestamps vs. receive time</td></tr>
+  <tr><td>GPU memory</td><td>Peak VRAM ≤ 3.8 GB at the largest allowed size</td><td><code>torch.cuda.max_memory_allocated</code> in logs</td></tr>
+  <tr><td>Reliability</td><td>0 lost jobs when the worker is killed; out-of-memory fails one job, never the worker</td><td>Phase 5 kill test</td></tr>
+  <tr><td>Footprint</td><td>Gateway &lt; 30 MB RAM; frontend JS &lt; 30 KB gzipped</td><td>Task Manager; build output</td></tr>
+  <tr><td>Security</td><td>All input validated server-side; internal services unreachable from outside the machine</td><td>Tests + port scan</td></tr>
+</table>
+
+<h3>2.6 Success metrics</h3>
+<ul>
+  <li>p50 submit-to-image ≤ 3 s, p95 ≤ 6 s for single 512² Turbo images with an empty queue.</li>
+  <li>Job success rate ≥ 99 % (excluding user cancels and safety blocks).</li>
+  <li>Zero worker restarts caused by out-of-memory in a 100-job soak test.</li>
+</ul>
+
+<h3>2.7 Roadmap after v1</h3>
+<table>
+  <tr><th>Release</th><th>Adds</th><th>Reuses from v1</th></tr>
+  <tr><td>v1.1</td><td>Image-to-image, upscale</td><td>Same queue, worker gets a second pipeline type</td></tr>
+  <tr><td>v1.2</td><td>Inpainting (edit part of an image with a mask), style/lighting presets</td><td>Job payload gains <code>mask</code>, <code>init_image</code></td></tr>
+  <tr><td>v2</td><td>Image-to-video, text-to-video (needs a bigger GPU or a hosted GPU)</td><td>Same events; result type becomes MP4</td></tr>
+  <tr><td>v2+</td><td>Character consistency, camera motion control, reusable workflows, teams</td><td>Jobs table, model registry</td></tr>
+</table>
+</div>
+
+<!-- ============ 3. SYSTEM DESIGN ============ -->
+<div class="section">
+<h2>3. System design</h2>
+
+<figure>
+<svg viewBox="0 0 700 400" width="100%">
+  <defs>
+    <marker id="a1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#1b1f24"/></marker>
+    <marker id="a2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#6b3fd3"/></marker>
+  </defs>
+  <rect x="0" y="0" width="700" height="400" fill="#fff"/>
+  <!-- trust boundary -->
+  <rect x="150" y="10" width="545" height="380" rx="10" fill="none" stroke="#b9c1cc" stroke-dasharray="6 4"/>
+  <text x="160" y="28" font-size="10.5" fill="#5b6470">Server machine · only the gateway port is reachable from outside</text>
+
+  <!-- browser -->
+  <rect x="10" y="150" width="120" height="90" rx="10" fill="#eef3ff" stroke="#2f5bd3"/>
+  <text x="70" y="178" text-anchor="middle" font-size="13" font-weight="600">Browser</text>
+  <text x="70" y="196" text-anchor="middle" font-size="10">Astro static pages</text>
+  <text x="70" y="210" text-anchor="middle" font-size="10">fetch + EventSource</text>
+
+  <!-- gateway -->
+  <rect x="180" y="130" width="160" height="130" rx="10" fill="#fff4e8" stroke="#a15c00"/>
+  <text x="260" y="152" text-anchor="middle" font-size="13" font-weight="600">Rust gateway :8080</text>
+  <text x="192" y="172" font-size="10">• serves UI files + images</text>
+  <text x="192" y="188" font-size="10">• rate limit, body limit</text>
+  <text x="192" y="204" font-size="10">• auth check (phase 6)</text>
+  <text x="192" y="220" font-size="10">• SSE live events</text>
+  <text x="192" y="236" font-size="10">• proxies /api/* to FastAPI</text>
+
+  <!-- fastapi -->
+  <rect x="390" y="45" width="150" height="100" rx="10" fill="#eefaf2" stroke="#1d7a46"/>
+  <text x="465" y="67" text-anchor="middle" font-size="13" font-weight="600">FastAPI :8000</text>
+  <text x="400" y="87" font-size="10">• validates job requests</text>
+  <text x="400" y="103" font-size="10">• jobs, history, cancel</text>
+  <text x="400" y="119" font-size="10">• enqueues to Redis</text>
+  <text x="400" y="135" font-size="10" fill="#5b6470">localhost only</text>
+
+  <!-- redis -->
+  <rect x="390" y="190" width="140" height="90" rx="10" fill="#fdeeee" stroke="#b42318"/>
+  <text x="460" y="212" text-anchor="middle" font-size="13" font-weight="600">Redis :6379</text>
+  <text x="400" y="232" font-size="10">Stream jobs (the queue)</text>
+  <text x="400" y="248" font-size="10">Pub/Sub progress:&lt;id&gt;</text>
+  <text x="400" y="264" font-size="10">Hash job:&lt;id&gt; (latest state)</text>
+
+  <!-- worker -->
+  <rect x="600" y="170" width="92" height="130" rx="10" fill="#f3eefe" stroke="#6b3fd3"/>
+  <text x="646" y="192" text-anchor="middle" font-size="12.5" font-weight="600">GPU worker</text>
+  <text x="608" y="212" font-size="9.5">SD-Turbo fp16</text>
+  <text x="608" y="227" font-size="9.5">TAESD previews</text>
+  <text x="608" y="242" font-size="9.5">safety checker</text>
+  <text x="608" y="257" font-size="9.5">1 job at a time</text>
+  <text x="608" y="272" font-size="9.5">RTX 3050 4 GB</text>
+
+  <!-- storage -->
+  <rect x="390" y="320" width="150" height="55" rx="10" fill="#f4f6f9" stroke="#5b6470"/>
+  <text x="465" y="342" text-anchor="middle" font-size="12" font-weight="600">Disk</text>
+  <text x="465" y="360" text-anchor="middle" font-size="10">data/app.db · data/images/</text>
+
+  <!-- arrows -->
+  <g stroke="#1b1f24" stroke-width="1.4" fill="none" marker-end="url(#a1)">
+    <line x1="130" y1="185" x2="178" y2="185"/>
+    <path d="M340,160 C365,160 365,100 388,100"/>
+    <line x1="465" y1="145" x2="465" y2="188"/>
+    <line x1="530" y1="205" x2="598" y2="205"/>
+    <path d="M395,145 C365,200 365,320 388,345"/>
+  </g>
+  <g stroke="#6b3fd3" stroke-width="1.4" fill="none" marker-end="url(#a2)" stroke-dasharray="5 3">
+    <line x1="598" y1="265" x2="532" y2="265"/>
+    <path d="M388,255 C365,255 365,235 342,235"/>
+    <line x1="178" y1="215" x2="132" y2="215"/>
+    <path d="M646,300 C646,350 560,350 542,350"/>
+  </g>
+  <text x="140" y="178" font-size="9" fill="#1b1f24">HTTP</text>
+  <text x="140" y="230" font-size="9" fill="#6b3fd3">SSE</text>
+  <text x="534" y="199" font-size="9">XREADGROUP</text>
+  <text x="542" y="279" font-size="9" fill="#6b3fd3">PUBLISH</text>
+  <text x="575" y="345" font-size="9" fill="#6b3fd3">WebP + status</text>
+  <text x="345" y="118" font-size="9">/api/*</text>
+  <text x="472" y="170" font-size="9">XADD</text>
+  <text x="330" y="262" font-size="9" fill="#6b3fd3">SUBSCRIBE</text>
+</svg>
+<figcaption>Figure 1 — Components. Solid arrows = requests. Dashed purple = live progress and results flowing back.</figcaption>
+</figure>
+
+<h3>3.1 Components — one job each</h3>
+<table>
+  <tr><th style="width:17%">Component</th><th>Its one job</th><th>Why it exists (and not something smaller)</th></tr>
+  <tr><td><b>Astro frontend</b></td><td>Static HTML/CSS + ~300 lines of plain TypeScript for the form, progress cards and gallery.</td>
+      <td>Static pages load instantly and are served by the gateway — no Node server in production. No React/Preact: one page of DOM code does not need a framework.</td></tr>
+  <tr><td><b>Rust gateway</b></td><td>The only public door: static files, images, rate limit, auth check, SSE fan-out, proxy to FastAPI.</td>
+      <td>Holds thousands of open SSE connections in a few MB of RAM; keeps slow clients and abuse away from Python. Holding long-lived connections is the part Python is worst at.</td></tr>
+  <tr><td><b>FastAPI</b></td><td>Business rules: validate a job, store it, enqueue it, list history, cancel, delete, (phase 6) users.</td>
+      <td>Pydantic gives strict validation in a few lines; shares the SQLite file and job schema with the worker (same Python package).</td></tr>
+  <tr><td><b>Redis</b></td><td>The queue (Stream), live progress (Pub/Sub), latest job state (Hash), rate-limit counters.</td>
+      <td>One small dependency covers four needs. Streams give acknowledged delivery so a crash never loses a job.</td></tr>
+  <tr><td><b>GPU worker</b></td><td>Keeps the model in VRAM, runs one job at a time, publishes steps and previews, saves WebP, writes final status.</td>
+      <td>Loading a model takes seconds; doing it once at boot is what makes each job fast. One job at a time is fastest on one GPU — parallel jobs would only fight for VRAM.</td></tr>
+  <tr><td><b>SQLite + disk</b></td><td>Durable job history (<code>data/app.db</code>) and image files (<code>data/images/&lt;job_id&gt;/</code>).</td>
+      <td>Zero-setup, one file, fast enough for one machine. Swap points to Postgres / S3 are listed in section 7.</td></tr>
+</table>
+
+<h3>3.2 Repository layout</h3>
+<pre>D:\Img Gen\
+├─ frontend/                 Astro project
+│  ├─ src/pages/index.astro       generator page
+│  ├─ src/pages/history.astro     gallery page
+│  ├─ src/scripts/generate.ts     form, submit, EventSource, cards
+│  ├─ src/scripts/history.ts      paging + lazy thumbnails
+│  └─ src/styles/global.css
+├─ gateway/                  Rust crate
+│  ├─ Cargo.toml
+│  └─ src/main.rs  sse.rs  proxy.rs  (auth.rs in phase 6)
+├─ backend/                  ONE Python project (uv) shared by API and worker
+│  ├─ pyproject.toml
+│  ├─ imggen/schemas.py      Pydantic job request + event models (single source of truth)
+│  ├─ imggen/db.py           sqlite3 helpers + schema.sql
+│  ├─ imggen/api.py          FastAPI app
+│  ├─ imggen/worker.py       queue loop
+│  ├─ imggen/pipeline.py     model load + generate
+│  ├─ imggen/cli.py          phase-1 command line
+│  ├─ models.toml            model registry (id, limits, defaults)
+│  └─ tests/
+├─ data/                     app.db + images/ (git-ignored)
+├─ docker-compose.yml        redis only
+├─ .env.example
+└─ docs/                     this document</pre>
+</div>
+
+<!-- ============ 4. WORKFLOW ============ -->
+<div class="section">
+<h2>4. The lag-free generation workflow</h2>
+<p>"Continuous without lag" means: the user is never staring at a frozen screen. Something visibly changes
+within a fraction of a second of every action, and the GPU is never waiting on anything except the GPU.</p>
+
+<figure>
+<svg viewBox="0 0 700 430" width="100%">
+  <defs><marker id="a3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#1b1f24"/></marker>
+  <marker id="a4" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#6b3fd3"/></marker></defs>
+  <g font-size="11.5" font-weight="600" text-anchor="middle">
+    <text x="60" y="18">Browser</text><text x="200" y="18">Gateway</text><text x="340" y="18">FastAPI</text><text x="480" y="18">Redis</text><text x="625" y="18">GPU worker</text>
+  </g>
+  <g stroke="#b9c1cc" stroke-dasharray="4 4"><line x1="60" y1="25" x2="60" y2="425"/><line x1="200" y1="25" x2="200" y2="425"/><line x1="340" y1="25" x2="340" y2="425"/><line x1="480" y1="25" x2="480" y2="425"/><line x1="625" y1="25" x2="625" y2="425"/></g>
+  <g font-size="9.5">
+    <g stroke="#1b1f24" stroke-width="1.3" marker-end="url(#a3)">
+      <line x1="60" y1="45" x2="198" y2="45"/><line x1="200" y1="65" x2="338" y2="65"/>
+      <line x1="340" y1="85" x2="478" y2="85"/>
+      <line x1="340" y1="105" x2="202" y2="105"/><line x1="200" y1="120" x2="62" y2="120"/>
+      <line x1="60" y1="145" x2="198" y2="145"/><line x1="200" y1="165" x2="478" y2="165"/>
+      <line x1="480" y1="195" x2="623" y2="195"/>
+    </g>
+    <text x="65" y="40">1 POST /api/jobs</text>
+    <text x="205" y="60">2 forward (+X-User-Id)</text>
+    <text x="345" y="80">3 INSERT row · XADD jobs</text>
+    <text x="205" y="100">4 202 {id, position}</text>
+    <text x="65" y="115">5 card shows "Queued #N"</text>
+    <text x="65" y="140">6 GET /jobs/{id}/events</text>
+    <text x="205" y="160">7 SUBSCRIBE progress:id, then read job:id</text>
+    <text x="485" y="188">8 XREADGROUP (blocks until a job)</text>
+    <g stroke="#6b3fd3" stroke-width="1.3" marker-end="url(#a4)" stroke-dasharray="5 3">
+      <line x1="625" y1="225" x2="482" y2="225"/><line x1="480" y1="240" x2="202" y2="240"/><line x1="200" y1="255" x2="62" y2="255"/>
+      <line x1="625" y1="290" x2="482" y2="290"/><line x1="480" y1="305" x2="202" y2="305"/><line x1="200" y1="320" x2="62" y2="320"/>
+      <line x1="625" y1="370" x2="482" y2="370"/><line x1="480" y1="385" x2="202" y2="385"/><line x1="200" y1="400" x2="62" y2="400"/>
+    </g>
+    <text x="490" y="220" fill="#6b3fd3">9 PUBLISH started</text>
+    <text x="65" y="270" fill="#6b3fd3">progress bar starts</text>
+    <text x="490" y="285" fill="#6b3fd3">10 PUBLISH step k/n + preview</text>
+    <text x="65" y="335" fill="#6b3fd3">preview sharpens (repeats each step)</text>
+    <rect x="560" y="316" width="130" height="28" rx="4" fill="#f3eefe" stroke="#6b3fd3"/>
+    <text x="566" y="329">11 safety check, save WebP,</text><text x="566" y="340">UPDATE row, XACK</text>
+    <text x="490" y="365" fill="#6b3fd3">12 PUBLISH done</text>
+    <text x="65" y="418" fill="#6b3fd3">final image swaps in (decoded first, no flash)</text>
+  </g>
+</svg>
+<figcaption>Figure 2 — One generation, end to end. Steps 1–5 take milliseconds; 9–12 stream while the GPU works.</figcaption>
+</figure>
+
+<h3>4.1 The eight techniques that remove lag</h3>
+<table>
+  <tr><th style="width:4%">#</th><th style="width:26%">Technique</th><th>What it prevents</th></tr>
+  <tr><td>1</td><td><b>Warm model at boot</b> — load weights to VRAM and run one tiny 1-step dummy image before taking jobs.</td><td>The 5–20 s "first request is slow" spike (CUDA kernel compile + weight load).</td></tr>
+  <tr><td>2</td><td><b>Respond before working</b> — API returns <code>202 Accepted</code> right after INSERT + XADD; the GPU work happens elsewhere.</td><td>An HTTP request hanging for seconds; browser timeouts.</td></tr>
+  <tr><td>3</td><td><b>Optimistic card</b> — the result card appears the moment the 202 arrives, showing queue position.</td><td>The "did my click work?" moment.</td></tr>
+  <tr><td>4</td><td><b>Push, never poll</b> — one SSE connection per job; the gateway relays Redis Pub/Sub messages as they arrive.</td><td>Polling delay and wasted requests; events arrive in tens of milliseconds.</td></tr>
+  <tr><td>5</td><td><b>Cheap live previews</b> — TAESD (a 2-million-parameter tiny decoder) turns the in-progress latent into a 256 px JPEG (~10 KB) every step for Turbo, every 3rd step for 20+ step models.</td><td>A blank bar for 10 s on slower models. The full VAE would cost ~10× more per preview.</td></tr>
+  <tr><td>6</td><td><b>Snapshot on (re)connect</b> — gateway subscribes first, then reads the <code>job:&lt;id&gt;</code> hash and sends it as the first event. <code>EventSource</code> auto-reconnects.</td><td>Missed events after a Wi-Fi blip or page refresh; the card always catches up.</td></tr>
+  <tr><td>7</td><td><b>No-flash swap</b> — browser calls <code>img.decode()</code> on the final WebP before replacing the preview; animations use only <code>opacity</code>/<code>transform</code>.</td><td>White flashes and layout jank when the image lands.</td></tr>
+  <tr><td>8</td><td><b>Fast static delivery</b> — gateway serves WebP straight from disk with <code>Cache-Control: immutable</code>; history uses 256 px thumbnails with <code>loading="lazy"</code>.</td><td>Slow gallery scrolling; re-downloading the same images.</td></tr>
+</table>
+
+<h3>4.2 Job states</h3>
+<svg viewBox="0 0 700 110" width="100%">
+  <defs><marker id="a5" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#1b1f24"/></marker></defs>
+  <g font-size="11" text-anchor="middle">
+    <rect x="10" y="35" width="90" height="34" rx="17" fill="#eef3ff" stroke="#2f5bd3"/><text x="55" y="56">queued</text>
+    <rect x="170" y="35" width="90" height="34" rx="17" fill="#fff4e8" stroke="#a15c00"/><text x="215" y="56">running</text>
+    <rect x="340" y="2" width="90" height="30" rx="15" fill="#eefaf2" stroke="#1d7a46"/><text x="385" y="21">done</text>
+    <rect x="340" y="40" width="90" height="30" rx="15" fill="#fdeeee" stroke="#b42318"/><text x="385" y="59">failed</text>
+    <rect x="340" y="78" width="90" height="30" rx="15" fill="#f4f6f9" stroke="#5b6470"/><text x="385" y="97">blocked</text>
+    <rect x="520" y="40" width="100" height="30" rx="15" fill="#f4f6f9" stroke="#5b6470"/><text x="570" y="59">cancelled</text>
+  </g>
+  <g stroke="#1b1f24" stroke-width="1.3" fill="none" marker-end="url(#a5)">
+    <line x1="100" y1="52" x2="168" y2="52"/>
+    <path d="M260,48 C300,40 300,18 338,17"/><line x1="260" y1="55" x2="338" y2="55"/><path d="M260,62 C300,70 300,92 338,93"/>
+    <path d="M55,35 C55,0 600,0 570,38"/><path d="M215,69 C240,110 500,100 545,71"/>
+  </g>
+  <text x="440" y="10" font-size="9" fill="#5b6470">cancel (from queued or running)</text>
+</svg>
+<p class="small muted">A <i>failed</i> job is retried automatically only if the worker died mid-job (max 3 deliveries). Out-of-memory and validation errors are not retried — retrying them would fail the same way.</p>
+</div>
+
+<!-- ============ 5. CONTRACTS ============ -->
+<div class="section">
+<h2>5. Contracts: data model, messages, API</h2>
+
+<h3>5.1 Database — one table (<code>data/app.db</code>, WAL mode)</h3>
+<pre>CREATE TABLE jobs (
+  id           TEXT PRIMARY KEY,          -- UUIDv4, also the image folder name; unguessable
+  user_id      TEXT NOT NULL DEFAULT 'local',
+  status       TEXT NOT NULL,             -- queued|running|done|failed|cancelled|blocked
+  prompt       TEXT NOT NULL,
+  params       TEXT NOT NULL,             -- JSON: negative, width, height, steps, cfg, seed, batch, model
+  images       TEXT,                      -- JSON list: ["0.webp", "1.webp"]
+  error        TEXT,
+  created_at   INTEGER NOT NULL,          -- unix ms
+  started_at   INTEGER,
+  finished_at  INTEGER,
+  gen_ms       INTEGER
+);
+CREATE INDEX jobs_user_created ON jobs(user_id, created_at DESC);
+-- phase 6 adds: users(id, email UNIQUE, pw_hash, created_at)</pre>
+
+<h3>5.2 Queue message — Redis Stream <code>jobs</code>, consumer group <code>workers</code></h3>
+<pre>XADD jobs * job '{"id":"9f1c…","prompt":"a red fox in snow","negative":"",
+                 "width":512,"height":512,"steps":4,"cfg":0.0,"seed":1234567,"batch":1,"model":"sd-turbo"}'</pre>
+<p>The message carries everything the worker needs, so the worker never asks the API for anything.
+The seed is chosen by the API when the user leaves it random — so every stored job is exactly reproducible.</p>
+
+<h3>5.3 Progress events — Pub/Sub <code>progress:&lt;id&gt;</code> → SSE to the browser</h3>
+<table>
+  <tr><th>type</th><th>Example payload</th><th>UI reaction</th></tr>
+  <tr><td>snapshot</td><td><code>{"type":"snapshot","status":"running","step":2,"total":4}</code></td><td>Restore the card on (re)connect</td></tr>
+  <tr><td>started</td><td><code>{"type":"started"}</code></td><td>"Generating…", bar at 0 %</td></tr>
+  <tr><td>step</td><td><code>{"type":"step","step":3,"total":4,"preview":"data:image/jpeg;base64,…"}</code></td><td>Bar + preview update</td></tr>
+  <tr><td>done</td><td><code>{"type":"done","images":["/images/9f1c…/0.webp"],"seed":1234567,"gen_ms":1840}</code></td><td>Swap in final image</td></tr>
+  <tr><td>failed</td><td><code>{"type":"failed","error":"Out of GPU memory — try a smaller size"}</code></td><td>Error state + retry button</td></tr>
+  <tr><td>blocked / cancelled</td><td><code>{"type":"blocked"}</code></td><td>Neutral end state</td></tr>
+</table>
+<p class="small muted">The gateway closes the SSE stream after any end event (done, failed, blocked, cancelled) and sends a comment heartbeat every 15 s to keep proxies from cutting idle streams.</p>
+
+<h3>5.4 HTTP API (everything goes through the gateway on :8080)</h3>
+<table>
+  <tr><th>Method &amp; path</th><th>Handled by</th><th>Purpose</th><th>Success</th></tr>
+  <tr><td><code>POST /api/jobs</code></td><td>FastAPI</td><td>Create a job (body = 5.2 fields, seed optional)</td><td>202 <code>{id, position}</code></td></tr>
+  <tr><td><code>GET /api/jobs/{id}</code></td><td>FastAPI</td><td>One job with params and image URLs</td><td>200</td></tr>
+  <tr><td><code>GET /api/jobs?before=&lt;ms&gt;&amp;limit=24</code></td><td>FastAPI</td><td>History page (newest first, cursor paging)</td><td>200 <code>{items, next}</code></td></tr>
+  <tr><td><code>POST /api/jobs/{id}/cancel</code></td><td>FastAPI</td><td>Cancel queued/running job</td><td>202</td></tr>
+  <tr><td><code>DELETE /api/jobs/{id}</code></td><td>FastAPI</td><td>Delete row and image folder</td><td>204</td></tr>
+  <tr><td><code>GET /api/models</code></td><td>FastAPI</td><td>Models and their limits (drives the form)</td><td>200</td></tr>
+  <tr><td><code>GET /api/jobs/{id}/events</code></td><td>Gateway</td><td>Live progress (SSE)</td><td>200 stream</td></tr>
+  <tr><td><code>GET /images/{id}/{file}</code></td><td>Gateway</td><td>Full image or <code>_thumb</code> WebP</td><td>200, immutable</td></tr>
+  <tr><td><code>GET /healthz</code></td><td>Gateway</td><td>Checks Redis + FastAPI + worker heartbeat key</td><td>200 / 503</td></tr>
+  <tr><td><code>POST /api/auth/signup|login</code></td><td>FastAPI</td><td>Phase 6: returns a JWT in an HttpOnly cookie</td><td>200</td></tr>
+</table>
+<p><b>Errors</b> always use one shape: <code>{"error":"&lt;code&gt;","message":"&lt;human text&gt;"}</code> with status 400 (bad input),
+401 (not logged in), 404, 409 (wrong state, e.g. cancel a finished job), 413 (body too big), 429 (rate/quota, plus
+<code>Retry-After</code>), 503 (dependency down).</p>
+</div>
+
+<!-- ============ 6. FAILURE / SECURITY / SCALING ============ -->
+<div class="section">
+<h2>6. Failure handling, security, scaling</h2>
+
+<h3>6.1 What happens when things break</h3>
+<table>
+  <tr><th style="width:24%">Failure</th><th>What the system does</th><th>What the user sees</th></tr>
+  <tr><td>Worker process crashes mid-job</td><td>Message stays un-acknowledged in Redis. On restart the worker runs <code>XAUTOCLAIM</code> (idle &gt; 120 s) and re-runs it. After 3 deliveries it is marked <i>failed</i> (stops a "poison" job looping forever).</td><td>Card stays "Generating…", then completes after restart.</td></tr>
+  <tr><td>GPU out of memory</td><td>Catch <code>torch.cuda.OutOfMemoryError</code>, <code>torch.cuda.empty_cache()</code>, mark the job failed, keep serving.</td><td>"Out of GPU memory — try a smaller size or batch".</td></tr>
+  <tr><td>Redis down</td><td>API returns 503 on submit; gateway <code>/healthz</code> = 503; worker retries connection with backoff.</td><td>"Service busy, try again shortly". No partial jobs.</td></tr>
+  <tr><td>FastAPI down</td><td>Gateway returns 503 for <code>/api/*</code>; running jobs keep streaming (SSE does not need FastAPI).</td><td>Live jobs finish; new submits wait.</td></tr>
+  <tr><td>Browser closes / refreshes</td><td>Job continues. Reopening the card reconnects SSE and the snapshot catches it up.</td><td>Nothing lost.</td></tr>
+  <tr><td>Safety checker flags image</td><td>Image is discarded before saving; status <i>blocked</i>.</td><td>"Blocked by content filter".</td></tr>
+  <tr><td>Disk full</td><td>Save fails → job failed with clear error; worker logs an alert-level line.</td><td>"Could not save image".</td></tr>
+  <tr><td>Machine reboot</td><td>Redis uses append-only file persistence; SQLite is durable; queued jobs resume.</td><td>Queue continues after restart.</td></tr>
+</table>
+
+<h3>6.2 Security (never cut, even under ponytail)</h3>
+<ul>
+  <li><b>One public port.</b> FastAPI, Redis and the worker bind to <code>127.0.0.1</code> only. FastAPI also requires a shared secret header from the gateway, so nothing else on the machine can impersonate a user.</li>
+  <li><b>Validate at the trust boundary.</b> Pydantic models in <code>schemas.py</code> enforce every limit from section 2.4 (lengths, allowed sizes, step ranges, batch, known model ids). The gateway rejects bodies over 16 KB before they reach Python.</li>
+  <li><b>Rate limiting.</b> Per-IP (v1) / per-user (phase 6) token bucket in the gateway: 10 submits per minute, burst 3. Max 2 active jobs per user, checked in FastAPI.</li>
+  <li><b>Safe file serving.</b> Image paths are built only from a validated UUID and a file name matching <code>^\d{1,2}(_thumb)?\.webp$</code> — no user-controlled paths, so no <code>../</code> tricks.</li>
+  <li><b>Accounts (phase 6).</b> Passwords hashed with Argon2id; JWT (HS256, 7-day) in an <code>HttpOnly; Secure; SameSite=Lax</code> cookie; the gateway verifies it and passes <code>X-User-Id</code>; every query filters by <code>user_id</code>; images check ownership.</li>
+  <li><b>Content moderation.</b> Prompt blocklist before queueing + Stable Diffusion safety checker on every output (runs on CPU to save VRAM).</li>
+  <li><b>Headers.</b> Content-Security-Policy (self only), <code>X-Content-Type-Options: nosniff</code>, no CORS needed because UI and API share one origin.</li>
+  <li><b>Secrets</b> live in <code>.env</code> (git-ignored); <code>.env.example</code> documents them.</li>
+</ul>
+
+<h3>6.3 Scaling path — what changes, and when</h3>
+<table>
+  <tr><th>When this happens…</th><th>…do this (no rewrite needed)</th></tr>
+  <tr><td>Queue wait regularly &gt; 30 s</td><td>Add a second GPU and start a second worker process. Both read the same stream and consumer group; Redis spreads the jobs.</td></tr>
+  <tr><td>Workers on a different machine</td><td>Move SQLite → Postgres (same SQL), images → S3-compatible storage; workers report status through the API instead of writing the DB.</td></tr>
+  <tr><td>Many concurrent viewers</td><td>Run 2+ gateways behind a load balancer; they are stateless (state is in Redis).</td></tr>
+  <tr><td>Need bigger models (SDXL, FLUX, video)</td><td>Add entries to <code>models.toml</code>; route by model to dedicated worker groups (<code>jobs:&lt;model&gt;</code> streams) on bigger GPUs.</td></tr>
+  <tr><td>Need dashboards &amp; alerts</td><td>Expose <code>/metrics</code> (queue depth, gen_ms, VRAM) and add Prometheus + Grafana — the numbers are already in the logs.</td></tr>
+</table>
+
+<h3>6.4 Observability in v1</h3>
+<p>Every service writes <b>one JSON log line per event</b> with <code>ts, service, level, request_id, job_id, msg</code>
+plus numbers (<code>gen_ms</code>, <code>vram_peak_mb</code>, <code>queue_wait_ms</code>). The gateway creates <code>request_id</code>
+and passes it down; the job id ties API, worker and gateway lines together, so one search follows a job end to end.
+The worker refreshes a <code>worker:heartbeat</code> key (10 s TTL) that <code>/healthz</code> checks.</p>
+</div>
+
+<!-- ============ 7. PONYTAIL ============ -->
+<div class="section">
+<h2>7. Ponytail decisions &amp; shortcut ledger</h2>
+<div class="box"><b>The ponytail rule for this project:</b> build the smallest thing that does the whole job; prefer the
+standard library and tools already present; add no option, layer or dependency nobody asked for; write down every
+shortcut with the condition that makes us upgrade it; and never cut validation, security, error handling that prevents
+data loss, or accessibility. Each phase ends with a small test of any new logic.</div>
+
+<h3>7.1 What we keep vs. what we skip</h3>
+<table>
+  <tr><th>Area</th><th>v1 choice (smallest that fully works)</th><th>Skipped</th><th>Why skipping is safe</th></tr>
+  <tr><td>Database</td><td>SQLite via Python's built-in <code>sqlite3</code>, WAL mode</td><td>Postgres, SQLAlchemy ORM, migrations tool</td><td>One machine, one table; plain SQL ports to Postgres unchanged.</td></tr>
+  <tr><td>Frontend</td><td>Astro static + plain TS</td><td>React/Preact, Tailwind, state libraries</td><td>Two pages, a handful of DOM updates.</td></tr>
+  <tr><td>Hosting the UI</td><td>Gateway serves <code>frontend/dist</code></td><td>Separate Node/Nginx server</td><td>One fewer process to run and secure.</td></tr>
+  <tr><td>Python layout</td><td>One <code>backend</code> package for API + worker</td><td>Two services with duplicated schemas</td><td>Schema defined once; still two processes.</td></tr>
+  <tr><td>Worker → status</td><td>Worker writes final status straight to SQLite</td><td>Event bus / status service</td><td>Same machine, few writes per job.</td></tr>
+  <tr><td>Models</td><td>SD-Turbo default + one SD 1.5 entry in <code>models.toml</code></td><td>Hot-swapping many models, LoRA manager</td><td>4 GB VRAM holds one model at a time anyway.</td></tr>
+  <tr><td>Monitoring</td><td>JSON logs + <code>/healthz</code></td><td>Prometheus, Grafana, tracing backend</td><td>Logs already carry the numbers; dashboards come with scale.</td></tr>
+  <tr><td>Auth</td><td>Phase 6 (email + password, JWT)</td><td>OAuth/SSO, roles</td><td>Until phase 6 the app listens on localhost only.</td></tr>
+  <tr><td>Deployment</td><td><code>docker compose</code> for Redis; services run directly</td><td>Kubernetes, containers for GPU</td><td>Windows + laptop GPU; containers add GPU-driver pain for no gain yet.</td></tr>
+</table>
+
+<h3>7.2 Shortcut ledger (each appears as a <code>shortcut:</code> comment in the code)</h3>
+<table>
+  <tr><th>Shortcut</th><th>Its limit</th><th>Upgrade when</th></tr>
+  <tr><td>SQLite file shared by API and worker</td><td>Both must run on one machine</td><td>A worker runs on another machine → Postgres</td></tr>
+  <tr><td>Images on local disk</td><td>Not shared across machines, no CDN</td><td>Second server or public launch → S3 + CDN</td></tr>
+  <tr><td>Queue position computed at submit and on reconnect only</td><td>Position number is not live-ticked while waiting</td><td>Queues routinely longer than ~5 jobs</td></tr>
+  <tr><td>Rate limiter state in gateway memory (v1)</td><td>Resets on restart; per-gateway only</td><td>Second gateway instance → Redis counters</td></tr>
+  <tr><td>Preview images sent inline as base64</td><td>~10 KB per step on the wire</td><td>Previews larger than 256 px wanted</td></tr>
+  <tr><td>Single local user until phase 6</td><td>No isolation between people</td><td>Before exposing beyond 127.0.0.1 (phase 6 is mandatory then)</td></tr>
+</table>
+</div>
+
+<!-- ============ 8. IMPLEMENTATION PLAN ============ -->
+<div class="section">
+<h2>8. Implementation plan</h2>
+<p>Each phase ends with something you can run and see. Do them in order — each one is the foundation for the next.</p>
+
+<div class="phase"><h4>Phase 1 — GPU worker as a command-line tool <span class="tag">0.5 day</span></h4>
+<p><b>Goal:</b> prove the model runs fast and fits in 4 GB before building anything around it.</p>
+<p><b>Files:</b> <code>backend/pyproject.toml</code>, <code>imggen/pipeline.py</code>, <code>imggen/cli.py</code>, <code>models.toml</code></p>
+<ul>
+  <li>Create the uv project on Python 3.12; install torch (CUDA 12.4 wheel), diffusers, transformers, accelerate, pillow.</li>
+  <li><code>pipeline.py</code>: <code>load(model_id)</code> → <code>AutoPipelineForText2Image</code> in fp16 on CUDA, attention + VAE slicing, warm-up run. <code>generate(params, on_step)</code> → list of PIL images, using <code>callback_on_step_end</code>.</li>
+  <li>Save as WebP (quality 90) + 256 px thumbnail.</li>
+  <li>Log <code>gen_ms</code> and <code>vram_peak_mb</code> for each run.</li>
+</ul>
+<p class="done">Done when: <code>uv run python -m imggen.cli "a red fox in snow"</code> writes an image; 512² takes ≈1–3 s; peak VRAM ≤ 3.8 GB at 768×512.</p></div>
+
+<div class="phase"><h4>Phase 2 — Queue, worker loop and FastAPI <span class="tag">1.5 days</span></h4>
+<p><b>Files:</b> <code>docker-compose.yml</code>, <code>imggen/schemas.py</code>, <code>db.py</code>, <code>api.py</code>, <code>worker.py</code>, <code>tests/test_api.py</code></p>
+<ul>
+  <li>Redis 7 in Docker with append-only persistence, bound to 127.0.0.1.</li>
+  <li><code>schemas.py</code>: <code>JobRequest</code> with every limit from F2, validated against <code>models.toml</code>.</li>
+  <li><code>api.py</code>: endpoints from 5.4 (except auth), seed chosen server-side, max 2 active jobs, prompt blocklist.</li>
+  <li><code>worker.py</code>: create group if missing → loop <code>XREADGROUP</code> (block 5 s) → skip if cancelled → mark running → generate → safety check → save → mark done → <code>XACK</code>. Heartbeat key every 5 s.</li>
+  <li>Tests: validation rejects bad input; job lifecycle with a fake pipeline (no GPU needed in tests).</li>
+</ul>
+<p class="done">Done when: <code>curl -X POST localhost:8000/jobs …</code> → image on disk → <code>GET /jobs/{id}</code> = done; <code>pytest</code> green.</p></div>
+
+<div class="phase"><h4>Phase 3 — Rust gateway <span class="tag">2 days</span></h4>
+<p><b>Files:</b> <code>gateway/Cargo.toml</code>, <code>src/main.rs</code>, <code>src/proxy.rs</code>, <code>src/sse.rs</code></p>
+<ul>
+  <li>Crates: axum, tokio, tower-http (fs, limit, trace, timeout, set-header), tower_governor, redis (tokio), reqwest (stream), serde_json, tracing.</li>
+  <li><code>proxy.rs</code>: forward <code>/api/*</code> to :8000 with the shared secret and request id; 30 s timeout; map connection errors to 503.</li>
+  <li><code>sse.rs</code>: SUBSCRIBE → read <code>job:&lt;id&gt;</code> hash → send snapshot → relay messages → close on end event; 15 s heartbeat.</li>
+  <li>Worker now also <code>PUBLISH</code>es step events (with TAESD previews) and updates the <code>job:&lt;id&gt;</code> hash.</li>
+  <li>Serve <code>/images/*</code> (strict filename check, immutable cache) and <code>frontend/dist</code>; 16 KB body limit; rate limit; security headers; <code>/healthz</code>.</li>
+  <li><code>cargo test</code>: filename validation, rate limit returns 429, SSE closes after <i>done</i>.</li>
+</ul>
+<p class="done">Done when: <code>curl -N localhost:8080/api/jobs/{id}/events</code> prints <i>snapshot → started → step… → done</i>.</p></div>
+
+<div class="phase"><h4>Phase 4 — Astro UI <span class="tag">2 days</span></h4>
+<p><b>Files:</b> <code>frontend/src/pages/index.astro</code>, <code>history.astro</code>, <code>src/scripts/generate.ts</code>, <code>history.ts</code>, <code>global.css</code></p>
+<ul>
+  <li>Generator: prompt box (Ctrl+Enter), collapsible "Advanced" panel built from <code>/api/models</code> limits, Generate button.</li>
+  <li>Result cards: optimistic insert → EventSource → progress bar + preview → <code>img.decode()</code> swap; Cancel, Download, Reuse settings, Copy seed, Delete.</li>
+  <li>History: 24-item pages, IntersectionObserver for "load more", lazy thumbnails, detail view.</li>
+  <li>Accessible: labels on every input, keyboard-operable, visible focus, progress uses <code>role="progressbar"</code>, honours reduced motion.</li>
+  <li>Dev: Astro dev server proxies <code>/api</code> and <code>/images</code> to :8080. Prod: <code>npm run build</code> → gateway serves <code>dist/</code>.</li>
+</ul>
+<p class="done">Done when: a full generation works in the browser with a live preview, and appears in History after a page reload.</p></div>
+
+<div class="phase"><h4>Phase 5 — Reliability <span class="tag">1 day</span></h4>
+<ul>
+  <li>Worker start-up: <code>XAUTOCLAIM</code> idle &gt; 120 s, max 3 deliveries then fail.</li>
+  <li>OOM handling + <code>empty_cache()</code>; cancel during run via the step callback (<code>pipe._interrupt = True</code>).</li>
+  <li>JSON logs with request/job ids in all three services; Redis reconnect with backoff in worker and gateway.</li>
+</ul>
+<p class="done">Done when: killing the worker mid-job and restarting it completes the job; a forced OOM fails one job and the next job succeeds; 100-job soak test passes.</p></div>
+
+<div class="phase"><h4>Phase 6 — Accounts and quotas <span class="tag">2 days</span></h4>
+<ul>
+  <li><code>users</code> table; signup/login in FastAPI with Argon2id; JWT in HttpOnly cookie.</li>
+  <li><code>gateway/src/auth.rs</code>: verify JWT, set <code>X-User-Id</code>, per-user rate limit (Redis counters), image ownership check.</li>
+  <li>Daily quota (200 images) in FastAPI; login and logout pages in the UI.</li>
+</ul>
+<p class="done">Done when: user A cannot list, open or download user B's jobs (tested); quota and rate limit return 429 with <code>Retry-After</code>.</p></div>
+</div>
+
+<!-- ============ 9. SETUP / TEST / RISKS ============ -->
+<div class="section">
+<h2>9. Setup, testing &amp; risks</h2>
+
+<h3>9.1 One-time setup on this machine</h3>
+<table>
+  <tr><th>Install</th><th>Why</th><th>Status today</th></tr>
+  <tr><td>uv (Python manager)</td><td>Creates the Python 3.12 environment fast and reproducibly</td><td>Not installed</td></tr>
+  <tr><td>Rust (rustup, stable MSVC) + VS C++ Build Tools</td><td>Builds the gateway</td><td>Not installed</td></tr>
+  <tr><td>Docker Desktop</td><td>Runs Redis</td><td>Installed (29.6)</td></tr>
+  <tr><td>Node.js</td><td>Builds the Astro frontend</td><td>Installed (24.x)</td></tr>
+  <tr><td>NVIDIA driver with CUDA 12.x</td><td>GPU inference</td><td>GPU detected (RTX 3050 4 GB)</td></tr>
+  <tr><td>~6 GB free disk</td><td>Model weights + images</td><td>155 GB free on D:</td></tr>
+</table>
+
+<h3>9.2 Running it (after phase 4)</h3>
+<pre>docker compose up -d redis                                 # queue + events
+cd backend;  uv run uvicorn imggen.api:app --port 8000     # business API
+cd backend;  uv run python -m imggen.worker                # GPU worker
+cd frontend; npm run build                                 # static UI → dist/
+cd gateway;  cargo run --release                           # open http://localhost:8080</pre>
+
+<h3>9.3 Test plan</h3>
+<table>
+  <tr><th>Level</th><th>What</th><th>Tool</th></tr>
+  <tr><td>Unit</td><td>Request validation, filename check, state transitions, seed handling</td><td>pytest, cargo test</td></tr>
+  <tr><td>Integration</td><td>API + Redis + fake pipeline: submit → done; cancel; retry after crash</td><td>pytest with real Redis</td></tr>
+  <tr><td>GPU</td><td>Real model: speed and VRAM at every allowed size</td><td>cli benchmark (phase 1)</td></tr>
+  <tr><td>End-to-end</td><td>Browser: generate, live preview, history after reload, cancel</td><td>Manual + browser automation</td></tr>
+  <tr><td>Resilience</td><td>Kill worker mid-job; forced OOM; Redis restart; 20 fast submits → 429</td><td>Scripted checks (phase 5)</td></tr>
+  <tr><td>Security</td><td>Cross-user access denied; oversized body 413; path tricks 404; ports 8000/6379 closed externally</td><td>pytest + curl</td></tr>
+</table>
+
+<h3>9.4 Risks</h3>
+<table>
+  <tr><th>Risk</th><th>Impact</th><th>Mitigation</th></tr>
+  <tr><td>4 GB VRAM too small at 768 px or batch 4</td><td>OOM failures</td><td>fp16 + slicing; limits per model in <code>models.toml</code> set from phase-1 measurements; CPU-offload fallback.</td></tr>
+  <tr><td>PyTorch/CUDA wheels vs. Python 3.13</td><td>Install pain</td><td>Pin the project to Python 3.12 through uv.</td></tr>
+  <tr><td>SD-Turbo licence is non-commercial</td><td>Cannot sell outputs</td><td>Fine for v1; switch default model in <code>models.toml</code> before any commercial launch.</td></tr>
+  <tr><td>Laptop GPU thermal throttling</td><td>Slower over long runs</td><td>Soak test in phase 5; set targets from sustained, not first-run, numbers.</td></tr>
+  <tr><td>SQLite "database is locked"</td><td>Write errors</td><td>WAL mode + <code>busy_timeout=5000</code>; writes are tiny and rare.</td></tr>
+  <tr><td>Rust learning curve</td><td>Phase 3 slips</td><td>Gateway is ~400 lines using standard axum patterns; it can run in front of a working phase-2 system, so nothing blocks on it.</td></tr>
+</table>
+</div>
+
+<!-- ============ 10. GLOSSARY ============ -->
+<div class="section">
+<h2>10. Glossary</h2>
+<table>
+  <tr><th style="width:22%">Term</th><th>Plain meaning</th></tr>
+  <tr><td>Argon2id</td><td>A slow-on-purpose password hashing method that makes stolen password databases hard to crack.</td></tr>
+  <tr><td>Astro</td><td>A web framework that builds fast static HTML pages and adds JavaScript only where needed.</td></tr>
+  <tr><td>axum / tokio</td><td>Rust's popular web framework and the async engine it runs on; handle many connections with little memory.</td></tr>
+  <tr><td>CFG (guidance scale)</td><td>How strictly the model follows the prompt. Turbo models use 0; normal models 5–8.</td></tr>
+  <tr><td>Consumer group</td><td>A Redis feature that lets several workers share one queue, each message going to exactly one worker.</td></tr>
+  <tr><td>CUDA</td><td>NVIDIA's platform that lets PyTorch run on the GPU.</td></tr>
+  <tr><td>diffusers</td><td>Hugging Face's Python library for running image diffusion models.</td></tr>
+  <tr><td>fp16</td><td>"Half precision" numbers: halves the memory a model needs with almost no visible quality loss.</td></tr>
+  <tr><td>Gateway</td><td>The single front door of the system; everything from outside enters through it.</td></tr>
+  <tr><td>JWT</td><td>A signed token that proves who a user is without a database lookup on every request.</td></tr>
+  <tr><td>Latent</td><td>The compressed "draft" the model works on; it is decoded into the real image at the end.</td></tr>
+  <tr><td>OOM</td><td>Out of memory — the GPU had no room left for the request.</td></tr>
+  <tr><td>Ponytail</td><td>This project's engineering rule: the smallest complete solution, every shortcut written down, security never cut.</td></tr>
+  <tr><td>Pub/Sub</td><td>Redis "radio": a sender publishes on a channel, everyone listening gets it instantly; nothing is stored.</td></tr>
+  <tr><td>Pydantic</td><td>Python library that checks incoming data against declared types and limits.</td></tr>
+  <tr><td>Rate limit / quota</td><td>Rate limit = how often you may ask (per minute). Quota = how much you may use (per day).</td></tr>
+  <tr><td>Redis Stream</td><td>A durable, ordered list of messages in Redis — used here as the job queue.</td></tr>
+  <tr><td>Safety checker</td><td>A small classifier that flags unsafe generated images so they are never shown.</td></tr>
+  <tr><td>SD-Turbo</td><td>A distilled Stable Diffusion model that makes a 512 px image in 1–4 steps — ideal for a 4 GB GPU.</td></tr>
+  <tr><td>Seed</td><td>The starting random number. Same prompt + settings + seed = the same image again.</td></tr>
+  <tr><td>SSE (Server-Sent Events)</td><td>A browser feature for a server to push a stream of messages over one long HTTP response; reconnects automatically.</td></tr>
+  <tr><td>Steps</td><td>How many refinement passes the model makes. More steps = slower, sometimes better.</td></tr>
+  <tr><td>TAESD</td><td>A tiny image decoder used only for quick, low-cost previews while generating.</td></tr>
+  <tr><td>VAE</td><td>The model part that turns the final latent into the full-quality image.</td></tr>
+  <tr><td>VRAM</td><td>The GPU's own memory. Your RTX 3050 has 4 GB; the model and its work must fit inside it.</td></tr>
+  <tr><td>WAL</td><td>SQLite's "write-ahead log" mode: readers and a writer can work at the same time without blocking.</td></tr>
+  <tr><td>WebP</td><td>An image format about 30 % smaller than PNG/JPEG at the same quality.</td></tr>
+  <tr><td>XACK / XAUTOCLAIM</td><td>Redis commands: XACK = "I finished this job"; XAUTOCLAIM = "take over jobs a crashed worker never finished".</td></tr>
+</table>
+</div>
+
+</body>
+</html>

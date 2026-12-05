@@ -1,0 +1,6 @@
+/data/
+/.phase1-tools/
+/backend/.venv/
+__pycache__/
+.pytest_cache/
+/.claude/

@@ -1,0 +1,10 @@
+# Add a model only after its weights are in the Hugging Face cache: the worker loads it on first use
+# and unloads the current one, since a 4 GB GPU holds one model at a time.
+[sd-turbo]
+repo = "stabilityai/sd-turbo"
+variant = "fp16"
+sizes = [[512, 512], [512, 768], [768, 512]]
+min_steps = 1
+max_steps = 8
+default_steps = 4
+guidance_scale = 0.0
