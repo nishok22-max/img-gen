@@ -8,14 +8,15 @@ from pathlib import Path
 from time import perf_counter, sleep
 from uuid import UUID, uuid4
 
+from PIL import Image as PILImage
 from PIL.Image import Image
 from redis import Redis, RedisError
 from redis.exceptions import ResponseError
 
 from .db import Database
-from .pipeline import Params, Pipeline, load, save_webp
+from .pipeline import UPSCALE_STEPS, UPSCALE_STRENGTH, Params, Pipeline, load, save_webp, tile_count, upscale
 from .queue import ALIVE, GROUP, HEARTBEAT, MAX_DELIVERIES, STREAM, progress, redis_client
-from .schemas import JobRequest, Status
+from .schemas import JobRequest, Status, UpscaleJob, upscale_size
 
 logger = logging.getLogger(__name__)
 SAFETY_REPO = "stable-diffusion-v1-5/stable-diffusion-v1-5"
@@ -70,13 +71,14 @@ class Worker:
                 raise
 
     @staticmethod
-    def parse(fields: dict | None) -> tuple[UUID, JobRequest] | None:
+    def parse(fields: dict | None) -> tuple[UUID, JobRequest | UpscaleJob] | None:
         try:
             data = json.loads(fields["job"])
             job_id = UUID(data.pop("id"))
             if job_id.version != 4:
                 raise ValueError("Job id must be a UUIDv4")
-            return job_id, JobRequest.model_validate(data)
+            kind = UpscaleJob if "source" in data else JobRequest
+            return job_id, kind.model_validate(data)
         except (KeyError, TypeError, ValueError, AttributeError):
             return None
 
@@ -116,7 +118,9 @@ class Worker:
         self.cache.xack(STREAM, GROUP, message_id)
         return True
 
-    def process(self, job_id: UUID, job: JobRequest) -> None:
+    def process(self, job_id: UUID, job: JobRequest | UpscaleJob) -> None:
+        if isinstance(job, UpscaleJob):
+            return self.process_upscale(job_id, job)
         progress(self.cache, job_id, "started", step=0, total=job.steps * job.batch)
         gen_ms = 0
 
@@ -175,6 +179,70 @@ class Worker:
                     self.cache, job_id, "done", images=[f"/images/{job_id}/{name}" for name in names],
                     seed=job.seed, gen_ms=gen_ms,
                 )
+
+    def process_upscale(self, job_id: UUID, job: UpscaleJob) -> None:
+        progress(self.cache, job_id, "started", step=0, total=0)
+        started_at = perf_counter()
+
+        def elapsed() -> int:
+            return round((perf_counter() - started_at) * 1000)
+
+        def check_running() -> None:
+            if not self.db.is_running(job_id):
+                raise JobCancelled
+
+        source = self.db.images / str(job.source) / f"{job.index}.webp"
+        try:
+            check_running()
+            if not source.exists():
+                raise FileNotFoundError(source)
+            with PILImage.open(source) as opened:
+                original = opened.convert("RGB")
+            pipeline = self.get_pipeline(job.model).img2img()
+
+            def redraw(tile: Image, n: int) -> Image:
+                check_running()
+                params = Params(job.prompt, tile.width, tile.height, UPSCALE_STEPS,
+                                (job.seed + n) % 2**32, None, job.negative)
+                image, = pipeline.generate(params, reference=tile, strength=UPSCALE_STRENGTH)
+                return image
+
+            # 4K goes through the 1080p size first: a 5x jump in one pass stays soft at a faithful
+            # strength, two smaller jumps come out sharp without inventing new objects.
+            sizes = [(job.width, job.height)]
+            if job.target == "4k":
+                sizes.insert(0, upscale_size(*original.size, "1080p"))
+            counts = [tile_count(size) for size in sizes]
+            image = original
+            for stage, size in enumerate(sizes):
+                offset = sum(counts[:stage])
+
+                def on_tile(done: int, _total: int) -> None:
+                    progress(self.cache, job_id, "step", step=offset + done, total=sum(counts))
+
+                image = upscale(image, size, lambda tile, n: redraw(tile, offset + n), on_tile)
+            check_running()
+            if self.is_blocked(image):
+                if self.db.finish(job_id, Status.BLOCKED, gen_ms=elapsed(), error="Blocked by content filter"):
+                    progress(self.cache, job_id, "blocked")
+                return
+            with tempfile.TemporaryDirectory(dir=self.db.root) as directory:
+                staged = Path(directory) / "images"
+                staged.mkdir()
+                save_webp(image, staged / "0.webp", staged / "0_thumb.webp")
+                done = self.db.finish(job_id, Status.DONE, gen_ms=elapsed(), names=["0.webp"], staged=staged)
+        except JobCancelled:
+            return
+        except Exception as exc:
+            missing = isinstance(exc, FileNotFoundError)
+            if not missing:
+                logger.exception("Upscale failed for %s", job_id)
+            error = "The original image was deleted" if missing else "Upscale failed"
+            if self.db.finish(job_id, Status.FAILED, gen_ms=elapsed(), error=error):
+                progress(self.cache, job_id, "failed", error=error)
+        else:
+            if done:
+                progress(self.cache, job_id, "done", images=[f"/images/{job_id}/0.webp"], seed=job.seed, gen_ms=elapsed())
 
     def run(self) -> None:
         self.db.initialize()

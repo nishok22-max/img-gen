@@ -1,6 +1,7 @@
 export type Params = {
   negative: string; width: number; height: number; steps: number;
   cfg: number; seed: number | null; batch: number; model: string;
+  upscale?: { source: string; index: number; target: "1080p" | "4k" };
 };
 
 export type Job = {
@@ -26,12 +27,22 @@ export function applyEvent(job: Job, data: Record<string, any>): Job {
   return job;
 }
 
+export const targetName = (job: Job) => (job.params.upscale?.target === "4k" ? "4K" : "1080p");
+
 /** The one line under a card: its state, or the film-edge marking once it is done. */
 export function label(job: Job): string {
   switch (job.status) {
     case "queued": return job.position ? `Queued · #${job.position}` : "Queued";
-    case "running": return job.total ? `Step ${job.step ?? 0} of ${job.total}` : "Starting";
+    case "running": {
+      if (!job.total) return "Starting";
+      return job.params.upscale ? `Upscaling · tile ${job.step ?? 0} of ${job.total}` : `Step ${job.step ?? 0} of ${job.total}`;
+    }
     case "done": {
+      if (job.params.upscale) {
+        const parts = [targetName(job), `${job.params.width} × ${job.params.height}`];
+        if (job.gen_ms != null) parts.push(`${(job.gen_ms / 1000).toFixed(1)} s`);
+        return parts.join(" · ");
+      }
       const parts = [`seed ${job.params.seed}`, `${job.params.steps} steps`];
       if (job.gen_ms != null) parts.push(`${(job.gen_ms / 1000).toFixed(1)} s`);
       const n = job.images.length;

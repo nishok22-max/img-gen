@@ -8,7 +8,7 @@ from pathlib import Path
 from time import time_ns
 from uuid import UUID
 
-from .schemas import ACTIVE, JobRequest, Status
+from .schemas import ACTIVE, Status
 
 
 def now_ms() -> int:
@@ -64,7 +64,7 @@ class Database:
             "next": rows[limit - 1]["created_at"] if len(rows) > limit else None,
         }
 
-    def enqueue(self, job_id: UUID, job: JobRequest, publish: Callable[[], object]) -> int | None:
+    def enqueue(self, job_id: UUID, prompt: str, params: str, publish: Callable[[], object]) -> int | None:
         with self.connect(write=True) as connection:
             counts = connection.execute(
                 """SELECT COUNT(*) AS active, COUNT(CASE WHEN status = 'queued' THEN 1 END) AS queued
@@ -77,7 +77,7 @@ class Database:
             ).fetchone()[0]
             connection.execute(
                 "INSERT INTO jobs (id, status, prompt, params, created_at) VALUES (?, ?, ?, ?, ?)",
-                (str(job_id), Status.QUEUED, job.prompt, job.model_dump_json(exclude={"prompt"}),
+                (str(job_id), Status.QUEUED, prompt, params,
                  max(now_ms(), (last or 0) + 1)),
             )
             # The consumer takes the same write lock before claiming, so it cannot see an uncommitted job.

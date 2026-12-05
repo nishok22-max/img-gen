@@ -34,6 +34,15 @@ class Pipeline:
     ):
         self._pipeline = pipeline
         self._guidance_scale = guidance_scale
+        self._img2img: "Pipeline | None" = None
+
+    def img2img(self) -> "Pipeline":
+        """The same loaded weights as an image-to-image pipeline: no extra GPU memory."""
+        if self._img2img is None:
+            from diffusers import AutoPipelineForImage2Image
+
+            self._img2img = Pipeline(AutoPipelineForImage2Image.from_pipe(self._pipeline), self._guidance_scale)
+        return self._img2img
 
     def generate(
         self,
@@ -118,6 +127,57 @@ def load(
     )
     torch.cuda.synchronize()
     return Pipeline(pipeline, model["guidance_scale"])
+
+
+TILE = 512
+OVERLAP = 128
+UPSCALE_STEPS = 5
+UPSCALE_STRENGTH = 0.4  # 2 of 5 denoise steps: sharp new detail, same composition
+
+
+def tile_starts(length: int) -> list[int]:
+    """Tile offsets along one side; the last tile is pushed back to end exactly at the edge."""
+    if length <= TILE:
+        return [0]
+    stride = TILE - OVERLAP
+    starts = list(range(0, length - TILE, stride))
+    return starts + [length - TILE]
+
+
+def tile_count(size: tuple[int, int]) -> int:
+    return len(tile_starts(size[0])) * len(tile_starts(size[1]))
+
+
+def upscale(
+    image: "Image",
+    size: tuple[int, int],
+    redraw: Callable[["Image", int], "Image"],
+    on_tile: Callable[[int, int], None] | None = None,
+) -> "Image":
+    """Lanczos-enlarge, redraw in overlapping 512 px tiles, and feather the tiles back together."""
+    import numpy as np
+    from PIL import Image
+
+    width, height = size
+    base = image.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+    tiles = [(x, y) for y in tile_starts(height) for x in tile_starts(width)]
+    # Weight ramps up across the overlap so neighbouring tiles cross-fade; never zero, so the
+    # outer border (covered by one tile only) still divides cleanly.
+    ramp = np.minimum(np.arange(1, TILE + 1), np.arange(TILE, 0, -1)) / OVERLAP
+    ramp = np.clip(ramp, 1 / OVERLAP, 1).astype(np.float32)
+    weight = np.outer(ramp, ramp)[..., None]
+    total = np.zeros((height, width, 3), np.float32)
+    weights = np.zeros((height, width, 1), np.float32)
+    for n, (x, y) in enumerate(tiles):
+        box = (x, y, min(x + TILE, width), min(y + TILE, height))
+        tile = base.crop(box)
+        drawn = np.asarray(redraw(tile, n).convert("RGB").resize(tile.size), np.float32)
+        w = weight[: drawn.shape[0], : drawn.shape[1]]
+        total[box[1]:box[3], box[0]:box[2]] += drawn * w
+        weights[box[1]:box[3], box[0]:box[2]] += w
+        if on_tile is not None:
+            on_tile(n + 1, len(tiles))
+    return Image.fromarray(np.clip(total / weights + 0.5, 0, 255).astype(np.uint8))
 
 
 def save_webp(image: "Image", full_path: Path, thumb_path: Path) -> None:

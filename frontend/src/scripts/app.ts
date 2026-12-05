@@ -207,6 +207,9 @@ function show(job: Job, index = 0) {
     const dd = document.createElement("dd"); dd.textContent = v;
     return [dt, dd];
   }));
+  const upscaled = Boolean(job.params.upscale);
+  $("upscale").hidden = upscaled;
+  $("reuse").hidden = upscaled;
   const download = $<HTMLAnchorElement>("download");
   download.href = url;
   download.download = `imggen-${job.id.slice(0, 8)}-${index}.webp`;
@@ -214,6 +217,21 @@ function show(job: Job, index = 0) {
 }
 
 $("close").addEventListener("click", () => viewer.close());
+
+for (const button of $("upscale").querySelectorAll<HTMLButtonElement>("button")) {
+  button.addEventListener("click", async () => {
+    if (!open) return;
+    const index = Number(open.images[shown].match(/(\d+)\.webp$/)![1]);
+    try {
+      const body = JSON.stringify({ index, target: button.dataset.target });
+      const { id, position } = await api(`/jobs/${open.id}/upscale`, { method: "POST", body });
+      add({ ...(await api(`/jobs/${id}`)), position }, true);
+      flash("Upscale queued");
+    } catch (e) {
+      flash((e as Error).message);
+    }
+  });
+}
 
 // Light dismiss where closedby="any" is not supported yet.
 if (!("closedBy" in HTMLDialogElement.prototype)) {

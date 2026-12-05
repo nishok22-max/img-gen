@@ -1,7 +1,8 @@
 import re
 import secrets
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -51,3 +52,34 @@ class JobRequest(BaseModel):
         if self.seed is None:
             self.seed = secrets.randbits(32)
         return self
+
+
+UPSCALE_LONG_SIDE = {"1080p": 1920, "4k": 3840}
+
+
+class UpscaleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    index: Annotated[int, Field(ge=0, le=3)] = 0
+    target: Literal["1080p", "4k"]
+
+
+class UpscaleJob(BaseModel):
+    """What the worker needs to upscale one image; built by the API, never by clients."""
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str
+    negative: str = ""
+    model: str
+    seed: int
+    source: UUID
+    index: int
+    target: Literal["1080p", "4k"]
+    width: int
+    height: int
+
+
+def upscale_size(width: int, height: int, target: str) -> tuple[int, int]:
+    """Keep the shape: the long side becomes 1920 or 3840, both sides a multiple of 8."""
+    scale = UPSCALE_LONG_SIDE[target] / max(width, height)
+    return round(width * scale / 8) * 8, round(height * scale / 8) * 8

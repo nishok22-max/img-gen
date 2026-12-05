@@ -40,3 +40,12 @@ test("a filtered batch keeps each image's own seed", () => {
   j.params.seed = 2 ** 32 - 1;
   assert.equal(seedOf(j, 1), 1);
 });
+
+test("upscale jobs show tiles, then the target and size", () => {
+  const j = job();
+  Object.assign(j.params, { width: 3840, height: 2560, upscale: { source: "s", index: 0, target: "4k" } });
+  applyEvent(j, { status: "running", step: 7, total: 70 });
+  assert.equal(label(j), "Upscaling · tile 7 of 70");
+  applyEvent(j, { status: "done", images: ["/images/j/0.webp"], seed: 3, gen_ms: 18240 });
+  assert.equal(label(j), "4K · 3840 × 2560 · 18.2 s");
+});

@@ -192,3 +192,105 @@ def test_worker_keeps_clean_images_when_one_is_blocked(tmp_path, real_queue):
         detail = client.get(f"/jobs/{job['id']}").json()
         assert detail["status"] == "done"
         assert [url.rsplit("/", 1)[1] for url in detail["images"]] == ["0.webp", "2.webp"]
+
+
+class FakeTurbo:
+    """Text-to-image draws a gradient; image-to-image returns the tile unchanged."""
+
+    def __init__(self, on_redraw=None):
+        self.on_redraw = on_redraw
+        self.tiles = 0
+
+    def img2img(self):
+        return self
+
+    def generate(self, params, on_step=None, *, reference=None, strength=0.25):
+        if reference is not None:
+            self.tiles += 1
+            if self.on_redraw:
+                self.on_redraw(self.tiles)
+            return [reference]
+        if on_step:
+            on_step(1, params.steps)
+        return [Image.linear_gradient("L").resize((params.width, params.height)).convert("RGB")]
+
+
+def make_source(client, service, batch=2):
+    job = client.post("/jobs", json={"prompt": "fox", "batch": batch, "seed": 7}).json()
+    assert service.consume_once(block=None)
+    assert client.get(f"/jobs/{job['id']}").json()["status"] == "done"
+    return job["id"]
+
+
+def test_upscale_blends_tiles_without_seams():
+    from imggen.pipeline import upscale
+
+    seen = []
+    flat = Image.new("RGB", (64, 40), (120, 80, 200))
+    out = upscale(flat, (1920, 1200), lambda tile, n: tile, lambda done, total: seen.append((done, total)))
+    assert out.size == (1920, 1200)
+    lo, hi = zip(*out.getextrema())
+    assert all(abs(a - b) <= 1 for a, b in zip(lo, (120, 80, 200))) and lo == hi
+    assert seen[-1] == (15, 15)
+
+
+def test_upscale_job_end_to_end(tmp_path, real_queue):
+    cache, _ = real_queue
+    db = Database(tmp_path)
+    turbo = FakeTurbo()
+    service = worker.Worker(db, cache, lambda _: turbo, lambda _: False)
+    service.create_group()
+    with TestClient(api.create_app(db, cache)) as client:
+        source = make_source(client, service)
+        assert client.post(f"/jobs/{uuid4()}/upscale", json={"target": "4k"}).status_code == 404
+        assert client.post(f"/jobs/{source}/upscale", json={"target": "8k"}).status_code == 400
+        assert client.post(f"/jobs/{source}/upscale", json={"index": 3, "target": "4k"}).status_code == 409
+
+        response = client.post(f"/jobs/{source}/upscale", json={"index": 1, "target": "1080p"})
+        assert response.status_code == 202
+        job_id = response.json()["id"]
+        queued = client.get(f"/jobs/{job_id}").json()
+        assert queued["prompt"] == "fox"
+        expected = {"width": 1920, "height": 1920, "batch": 1, "seed": 8}
+        assert {key: queued["params"][key] for key in expected} == expected
+        assert queued["params"]["upscale"] == {"source": source, "index": 1, "target": "1080p"}
+        # Not finished yet, so it cannot be upscaled itself.
+        assert client.post(f"/jobs/{job_id}/upscale", json={"target": "4k"}).status_code == 409
+
+        assert service.consume_once(block=None)
+        done = client.get(f"/jobs/{job_id}").json()
+        assert done["status"] == "done" and done["images"] == [f"/images/{job_id}/0.webp"]
+        assert turbo.tiles == 25
+        with Image.open(db.images / job_id / "0.webp") as image:
+            assert image.size == (1920, 1920)
+        assert (db.images / job_id / "0_thumb.webp").exists()
+        assert client.post(f"/jobs/{job_id}/upscale", json={"target": "4k"}).status_code == 409
+
+        # The upscale keeps working after its source is deleted.
+        assert client.delete(f"/jobs/{source}").status_code == 204
+        assert client.get(f"/jobs/{job_id}").json()["status"] == "done"
+
+
+@pytest.mark.parametrize("outcome", ["cancelled", "failed", "blocked"])
+def test_upscale_job_cancel_missing_source_and_blocked(tmp_path, real_queue, outcome):
+    cache, _ = real_queue
+    db = Database(tmp_path)
+    with TestClient(api.create_app(db, cache)) as client:
+        holder = {}
+        turbo = FakeTurbo(
+            lambda n: n == 2 and outcome == "cancelled" and client.post(f"/jobs/{holder['id']}/cancel")
+        )
+        upscaling = {"on": False}
+        service = worker.Worker(db, cache, lambda _: turbo, lambda _: upscaling["on"] and outcome == "blocked")
+        service.create_group()
+        source = make_source(client, service, batch=1)
+        holder["id"] = client.post(f"/jobs/{source}/upscale", json={"target": "1080p"}).json()["id"]
+        if outcome == "failed":
+            (db.images / source / "0.webp").unlink()
+        upscaling["on"] = True
+        assert service.consume_once(block=None)
+        result = client.get(f"/jobs/{holder['id']}").json()
+        assert result["status"] == outcome
+        if outcome == "failed":
+            assert result["error"] == "The original image was deleted"
+        assert not (db.images / holder["id"]).exists()

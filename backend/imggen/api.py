@@ -16,7 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from .db import Database
 from .pipeline import MODELS
 from .queue import HEARTBEAT, STREAM, progress, redis_client
-from .schemas import ACTIVE, BLOCKED_PROMPT, JobRequest
+from .schemas import ACTIVE, BLOCKED_PROMPT, JobRequest, Status, UpscaleJob, UpscaleRequest, upscale_size
 
 
 def problem(status: int, code: str, message: str, headers: dict | None = None) -> HTTPException:
@@ -99,7 +99,10 @@ def create_app(
         job_id = uuid4()
         payload = json.dumps({"id": str(job_id), **job.model_dump()})
         try:
-            position = db.enqueue(job_id, job, lambda: queue.xadd(STREAM, {"job": payload}))
+            position = db.enqueue(
+                job_id, job.prompt, job.model_dump_json(exclude={"prompt"}),
+                lambda: queue.xadd(STREAM, {"job": payload}),
+            )
         except RedisError as exc:
             raise problem(503, "unavailable", "Queue unavailable. Try again shortly.") from exc
         if position is None:
@@ -119,6 +122,40 @@ def create_app(
         if job is None:
             raise problem(404, "not_found", "Job not found")
         return job
+
+    @router.post("/jobs/{job_id}/upscale", status_code=202)
+    def upscale(job_id: UUID4, request: UpscaleRequest):
+        source = db.get(job_id)
+        if source is None:
+            raise problem(404, "not_found", "Job not found")
+        params = source["params"]
+        name = f"/{request.index}.webp"
+        if source["status"] != Status.DONE or "upscale" in params:
+            raise problem(409, "wrong_state", "Only finished images can be upscaled")
+        if not any(url.endswith(name) for url in source["images"]):
+            raise problem(409, "wrong_state", "That image is not in this job")
+        width, height = upscale_size(params["width"], params["height"], request.target)
+        job = UpscaleJob(
+            prompt=source["prompt"], negative=params["negative"], model=params["model"],
+            seed=(params["seed"] + request.index) % 2**32, source=job_id, index=request.index,
+            target=request.target, width=width, height=height,
+        )
+        upscale_id = uuid4()
+        stored = {
+            **params, "width": width, "height": height, "batch": 1, "seed": job.seed,
+            "upscale": {"source": str(job_id), "index": request.index, "target": request.target},
+        }
+        payload = json.dumps({"id": str(upscale_id), **job.model_dump(mode="json")})
+        try:
+            position = db.enqueue(
+                upscale_id, job.prompt, json.dumps(stored), lambda: queue.xadd(STREAM, {"job": payload}),
+            )
+        except RedisError as exc:
+            raise problem(503, "unavailable", "Queue unavailable. Try again shortly.") from exc
+        if position is None:
+            raise problem(429, "active_limit", "Wait for a job to finish", {"Retry-After": "1"})
+        progress(queue, upscale_id, "queued", position=position)
+        return {"id": upscale_id, "position": position}
 
     @router.post("/jobs/{job_id}/cancel", status_code=202)
     def cancel(job_id: UUID4):

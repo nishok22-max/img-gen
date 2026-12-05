@@ -91,6 +91,17 @@ import "../styles/app.css";
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
               Copy seed
             </button>
+            <div class="upscale" id="upscale">
+              <span class="label">Upscale</span>
+              <button type="button" data-target="1080p">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                1080p
+              </button>
+              <button type="button" data-target="4k">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                4K
+              </button>
+            </div>
             <span class="status" id="copied" role="status"></span>
             <button type="button" class="danger" id="delete">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14"/></svg>
