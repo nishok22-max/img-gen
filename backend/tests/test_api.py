@@ -173,3 +173,22 @@ def test_worker_suppresses_blocked_and_cancelled_images(tmp_path, real_queue, ta
         assert client.get(url).json()["status"] == target
         assert not (db.images / job["id"]).exists()
         assert cache.xpending(stream, worker.GROUP)["pending"] == 0
+
+
+def test_worker_keeps_clean_images_when_one_is_blocked(tmp_path, real_queue):
+    cache, _ = real_queue
+    db = Database(tmp_path)
+
+    class FakePipeline:
+        def generate(self, params, on_step):
+            return [Image.new("RGB", (params.width, params.height))]
+
+    flags = iter([False, True, False])
+    service = worker.Worker(db, cache, lambda _: FakePipeline(), lambda _: next(flags))
+    service.create_group()
+    with TestClient(api.create_app(db, cache)) as client:
+        job = client.post("/jobs", json={"prompt": "fox", "batch": 3}).json()
+        assert service.consume_once(block=None)
+        detail = client.get(f"/jobs/{job['id']}").json()
+        assert detail["status"] == "done"
+        assert [url.rsplit("/", 1)[1] for url in detail["images"]] == ["0.webp", "2.webp"]

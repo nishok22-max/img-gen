@@ -146,7 +146,9 @@ class Worker:
                 images.append(image)
 
             check_running()
-            if any(self.is_blocked(image) for image in images):
+            # Drop only flagged images; names keep their batch index, so image n still has seed + n.
+            kept = [(index, image) for index, image in enumerate(images) if not self.is_blocked(image)]
+            if not kept:
                 if self.db.finish(job_id, Status.BLOCKED, gen_ms=gen_ms, error="Blocked by content filter"):
                     progress(self.cache, job_id, "blocked")
                 return
@@ -155,7 +157,7 @@ class Worker:
                 staged = Path(directory) / "images"
                 staged.mkdir()
                 names = []
-                for index, image in enumerate(images):
+                for index, image in kept:
                     name = f"{index}.webp"
                     save_webp(image, staged / name, staged / f"{index}_thumb.webp")
                     names.append(name)

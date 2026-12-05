@@ -1,0 +1,119 @@
+---
+import "../styles/app.css";
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>ImgGen</title>
+  </head>
+  <body>
+    <header class="bar">
+      <span class="mark">ImgGen</span>
+      <span class="worker" id="worker" data-state="unknown"><i></i><span>Checking worker</span></span>
+    </header>
+
+    <main class="layout">
+      <form class="panel" id="form" novalidate>
+        <label class="field">
+          <span class="label">Prompt</span>
+          <textarea id="prompt" name="prompt" rows="5" maxlength="1000" required
+            placeholder="A lighthouse at dusk, wet stone, long exposure"></textarea>
+        </label>
+        <button class="primary" type="submit" id="generate">
+          Generate <kbd>Ctrl Enter</kbd>
+        </button>
+        <p class="error" id="error" role="alert"></p>
+
+        <details class="settings">
+          <summary>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+            Settings
+          </summary>
+          <fieldset class="field">
+            <legend class="label">Size</legend>
+            <div class="chips" id="sizes"></div>
+          </fieldset>
+          <label class="field">
+            <span class="label">Steps <output id="steps-out"></output></span>
+            <input type="range" id="steps" name="steps" min="1" max="8" value="4" />
+          </label>
+          <div class="field">
+            <label class="label" for="seed">Seed</label>
+            <div class="row">
+              <input type="number" id="seed" name="seed" min="0" max="4294967295" placeholder="Random" />
+              <label class="check"><input type="checkbox" id="lock" /> Keep</label>
+            </div>
+          </div>
+          <label class="field">
+            <span class="label">Leave out</span>
+            <input type="text" id="negative" name="negative" maxlength="500" placeholder="blurry, text" />
+          </label>
+          <label class="field">
+            <span class="label">Images per prompt <output id="batch-out">1</output></span>
+            <input type="range" id="batch" name="batch" min="1" max="4" value="1" />
+          </label>
+        </details>
+      </form>
+
+      <section class="sheet" aria-label="Your images">
+        <p class="empty" id="empty" hidden>Nothing yet. Write a prompt and press Generate.</p>
+        <ul class="grid" id="grid"></ul>
+        <div id="more" aria-hidden="true"></div>
+      </section>
+    </main>
+
+    <dialog id="viewer" aria-labelledby="viewer-title" closedby="any">
+      <div class="viewer">
+        <div class="viewer-image"><img id="viewer-img" alt="" /></div>
+        <div class="viewer-side">
+          <div class="viewer-head">
+            <h1 id="viewer-title">Image</h1>
+            <button type="button" class="ghost icon-btn" id="close" aria-label="Close">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+          <p class="viewer-prompt" id="viewer-prompt"></p>
+          <dl class="meta" id="viewer-meta"></dl>
+          <div class="actions">
+            <a class="button" id="download" download>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg>
+              Download
+            </a>
+            <button type="button" id="reuse">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5"/></svg>
+              Reuse settings
+            </button>
+            <button type="button" id="copy-seed">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+              Copy seed
+            </button>
+            <span class="status" id="copied" role="status"></span>
+            <button type="button" class="danger" id="delete">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14"/></svg>
+              Delete
+            </button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <template id="card">
+      <li class="card">
+        <button type="button" class="open">
+          <img alt="" loading="lazy" decoding="async" hidden />
+          <progress max="1" value="0" hidden></progress>
+        </button>
+        <div class="edge">
+          <span class="state"></span>
+          <button type="button" class="ghost act" hidden></button>
+        </div>
+      </li>
+    </template>
+
+    <script src="../scripts/app.ts"></script>
+  </body>
+</html>
